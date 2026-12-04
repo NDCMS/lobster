@@ -127,7 +127,13 @@ log "sourcing CMS setup"
 source /cvmfs/cms.cern.ch/cmsset_default.sh || exit_on_error $? 175 "Failed to source CMS"
 
 slc=$(sed -n 's/.*[Rr]elease \([0-9][0-9]*\).*/\1/p' /etc/redhat-release)
-arch=$(echo sandbox-${LOBSTER_CMSSW_VERSION}-el${slc}_*.tar.bz2 | grep -oe "el${slc}_[^.]*")
+if [[ "$slc" == "7" ]]; then
+    prefix="slc"
+else
+    prefix="el"
+fi
+arch=$(echo sandbox-${LOBSTER_CMSSW_VERSION}-${prefix}${slc}_*.tar.bz2 | grep -oe "${prefix}${slc}_[^.]*")
+#arch=$(echo sandbox-${LOBSTER_CMSSW_VERSION}-el${slc}_*.tar.bz2 | grep -oe "el${slc}_[^.]*")
 #slc=$(egrep "Red Hat Enterprise|Scientific|CentOS" /etc/redhat-release | sed 's/.*[rR]elease \([0-9]*\).*/\1/')
 #arch=$(echo sandbox-${LOBSTER_CMSSW_VERSION}-slc${slc}*.tar.bz2 | grep -oe "slc${slc}_[^.]*")
 
@@ -144,6 +150,12 @@ log "proxy" "proxy information" env X509_USER_PROXY=proxy voms-proxy-info
 log "dir" "working directory at startup" ls -l
 
 log "creating new release $LOBSTER_CMSSW_VERSION for scram arch $arch"
+
+export HOME="$PWD"
+mkdir -p "$HOME"
+
+log "Home diretory is made (added by Reza)"
+
 
 export SCRAM_ARCH=$arch
 scramv1 project -f CMSSW $LOBSTER_CMSSW_VERSION || exit_on_error $? 173 "Failed to create new release"
@@ -163,13 +175,19 @@ date +%s > t_wrapper_ready
 
 log "dir" "working directory before execution" ls -l
 
-python3 -m ensurepip --user
-python3 -m pip install --user future
+if [[ "$slc" == "7" ]]; then
+    python=python
+else
+    python=python3
+fi
+$python -m ensurepip --user
+$python -m pip install --user future
 
-echo "Command to be executed: $*"
+echo "Command to be executed: $python $*"
 
-$*
+$python $*
 res=$?
+
 
 log "dir" "working directory after execution" ls -l
 

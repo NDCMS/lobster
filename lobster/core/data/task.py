@@ -194,20 +194,39 @@ def run_subprocess(*args, **kwargs):
 
 
 def calculate_alder32(data):
-    """Try to calculate checksums for output files.
-    """
-
+    """Try to calculate checksums for output files."""
     for fn in list(data['files']['output_info'].keys()):
         checksum = '0'
         try:
-            p = subprocess.Popen(['edmFileUtil', '-a', fn], stdout=subprocess.PIPE)
+            p = subprocess.Popen(
+                ['edmFileUtil', '-a', fn],
+                stdout=subprocess.PIPE,
+                text=True
+            )
             stdout = p.communicate()[0]
 
             if p.returncode == 0:
                 checksum = stdout.split()[-2]
         except Exception:
             pass
+
         data['files']['output_info'][fn]['adler32'] = checksum
+
+#def calculate_alder32(data):
+#    """Try to calculate checksums for output files.
+#    """
+#
+#    for fn in list(data['files']['output_info'].keys()):
+#        checksum = '0'
+#        try:
+#            p = subprocess.Popen(['edmFileUtil', '-a', fn], stdout=subprocess.PIPE)
+#            stdout = p.communicate()[0]
+#
+#            if p.returncode == 0:
+#                checksum = stdout.split()[-2]
+#        except Exception:
+#            pass
+#        data['files']['output_info'][fn]['adler32'] = checksum
 
 
 def check_execution(exitcode, update=None, timing=None):
@@ -565,11 +584,16 @@ def copy_outputs(data, config, env):
                 logger.error("file size detection for {} failed with: {}".format(localname, e))
 
         for output in config['output']:
+            print("************************************REZA*********************************")
+            print(output)
             if output.startswith('file://'):
                 rn = os.path.join(output.replace('file://', ''), remotename)
+                print(rn)
+                os.system("ls -l "+os.path.dirname(rn))
                 if os.path.isdir(os.path.dirname(rn)):
                     logger.info("local access detected")
                     logger.info("attempting stage-out with `shutil.copy2('{0}', '{1}')`".format(localname, rn))
+                    print("I am in the loop reza")
                     try:
                         shutil.copy2(localname, rn)
                         logger.info('Checking output file transfer.')
@@ -917,10 +941,17 @@ def write_report(data):
 def write_zipfiles(data):
     filename = 'report.xml'
     if os.path.exists(filename):
-        with open(filename) as f:
-            zipf = gzip.open(filename + ".gz", "wb")
-            zipf.writelines(f)
-            zipf.close()
+        with open(filename, 'rb') as f:
+            with gzip.open(filename + ".gz", 'wb') as zipf:
+                zipf.writelines(f)
+
+#def write_zipfiles(data):
+#    filename = 'report.xml'
+#    if os.path.exists(filename):
+#        with open(filename) as f:
+#            zipf = gzip.open(filename + ".gz", "wb")
+#            zipf.writelines(f)
+#            zipf.close()
 
 
 if __name__ == '__main__':

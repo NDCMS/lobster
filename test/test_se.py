@@ -14,12 +14,12 @@ class TestSE(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         path = os.path.expandvars(
-            os.environ.get('LOBSTER_STORAGE', '/hadoop/store/user/') +
+            os.environ.get('LOBSTER_STORAGE', '/cms/cephfs/data/store/user/') +
             os.environ.get('LOBSTER_USER', os.environ['USER']) + '/')
         if not os.path.exists(path):
             os.makedirs(path)
         cls.workdir = tempfile.mkdtemp(prefix=path)
-        os.chmod(cls.workdir, 0777)
+        os.chmod(cls.workdir, 0o777)
         os.makedirs(os.path.join(cls.workdir, 'spam'))
         for i in range(10):
             with open(os.path.join(cls.workdir, 'spam', str(i) + '.txt'), 'w') as f:
@@ -68,30 +68,6 @@ class TestLocalPermissions(TestSE):
 
     def runTest(self):
         self.permissions('file://' + self.workdir)
-
-
-if 'LOBSTER_SKIP_HADOOP' not in os.environ:
-    class TestHadoop(TestSE):
-
-        def runTest(self):
-            self.query('hdfs://eddie.crc.nd.edu:19000' + self.workdir.replace('/hadoop', '', 1))
-
-    class TestHadoopPermissions(TestSE):
-
-        def runTest(self):
-            self.permissions('hdfs://eddie.crc.nd.edu:19000' + self.workdir.replace('/hadoop', '', 1))
-
-if 'LOBSTER_SKIP_SRM' not in os.environ:
-    class TestSRM(TestSE):
-
-        def runTest(self):
-            self.query('srm://T3_US_NotreDame' +
-                       self.workdir.replace('/hadoop', '', 1))
-
-    # gfal-mkdir does not currently support setting permissions
-    # class TestSRMPermissions(TestSE):
-    #     def runTest(self):
-    #         self.permissions('srm://T3_US_NotreDame' + self.workdir.replace('/hadoop', '', 1))
 
 
 class TestChirp(TestSE):

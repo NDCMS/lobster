@@ -14,12 +14,22 @@ from collections import defaultdict, Counter
 from hashlib import sha1
 
 from lobster import fs, util
-from lobster.cmssw import dash
 from lobster.core import unit
 from lobster.core import Algo
 from lobster.core import MergeTaskHandler
 
-from WMCore.Storage.SiteLocalConfig import loadSiteLocalConfig, SiteConfigError
+
+# disable site config during py2 to py3 transition
+enable_wmcore = True
+if enable_wmcore:
+    from WMCore.Storage.SiteLocalConfig import loadSiteLocalConfig, SiteConfigError
+else:
+    class SiteConfigError(Exception):
+        pass
+
+    def loadSiteLocalConfig(*args, **kwargs):
+        raise SiteConfigError()
+
 
 logger = logging.getLogger('lobster.source')
 
@@ -57,7 +67,7 @@ class ReleaseSummary(object):
             self.__exe[status] = [taskid]
 
     def wq(self, status, taskid):
-        for flag in ReleaseSummary.flags.keys():
+        for flag in list(ReleaseSummary.flags.keys()):
             if status == flag:
                 try:
                     self.__wq[flag].append(taskid)
@@ -91,7 +101,7 @@ class ReleaseSummary(object):
 class TaskProvider(util.Timing):
 
     def __init__(self, config):
-        util.Timing.__init__(self, 'dash', 'handler', 'updates', 'elk', 'transfers', 'cleanup', 'propagate', 'sqlite')
+        util.Timing.__init__(self, 'handler', 'updates', 'transfers', 'cleanup', 'propagate', 'sqlite')
 
         self.config = config
         self.basedirs = [config.base_directory, config.startup_directory]
@@ -102,7 +112,6 @@ class TaskProvider(util.Timing):
 
         self.parrot_path = os.path.dirname(util.which('parrot_run'))
         self.parrot_bin = os.path.join(self.workdir, 'bin')
-        self.parrot_lib = os.path.join(self.workdir, 'lib')
 
         self.__algo = Algo(config)
         self.__host = socket.getfqdn()
@@ -153,7 +162,7 @@ class TaskProvider(util.Timing):
         if create:
             self.taskid = 'lobster_{0}_{1}'.format(
                 self.config.label,
-                sha1(str(datetime.datetime.utcnow())).hexdigest()[-16:])
+                sha1(str(datetime.datetime.utcnow()).encode('utf-8')).hexdigest()[-16:])
             util.register_checkpoint(self.workdir, 'id', self.taskid)
             shutil.copy(self.config.base_configuration, os.path.join(self.workdir, 'config.py'))
         else:
@@ -165,7 +174,6 @@ class TaskProvider(util.Timing):
             # Set 'cmsRun' if any of the tasks are of that type,
             # or use cmd command if all tasks execute the same cmd,
             # or use 'noncmsRun' if task cmds are different
-            # Using this for dashboard exe name reporting
             cmsconfigs = [wflow.pset for wflow in self.config.workflows]
             cmds = [wflow.command for wflow in self.config.workflows]
             if any(cmsconfigs):
@@ -204,36 +212,16 @@ class TaskProvider(util.Timing):
             if len(versions) == 1:
                 util.register_checkpoint(self.workdir, 'sandbox cmssw version', list(versions)[0])
 
-        if self.config.elk:
-            if create:
-                categories = {wflow.category.name: [] for wflow in self.config.workflows}
-                for category in categories:
-                    for workflow in self.config.workflows:
-                        if workflow.category.name == category:
-                            categories[category].append(workflow.label)
-                self.config.elk.create(categories)
-            else:
-                self.config.elk.resume()
-
-        self.config.advanced.dashboard.setup(self.config)
         if create:
             self.config.save()
-            self.config.advanced.dashboard.register_run()
-        else:
-            self.config.advanced.dashboard.update_task_status(
-                (id_, dash.ABORTED) for id_ in self.__store.reset_units()
-            )
 
-        for p in (self.parrot_bin, self.parrot_lib):
+        for p in (self.parrot_bin,):
             if not os.path.exists(p):
                 os.makedirs(p)
 
         for exe in ('parrot_run', 'chirp', 'chirp_put', 'chirp_get'):
             shutil.copy(util.which(exe), self.parrot_bin)
             subprocess.check_call(["strip", os.path.join(self.parrot_bin, exe)])
-
-        p_helper = os.path.join(os.path.dirname(self.parrot_path), 'lib', 'lib64', 'libparrot_helper.so')
-        shutil.copy(p_helper, self.parrot_lib)
 
     def copy_siteconf(self):
         storage_in = os.path.join(os.path.dirname(__file__), 'data', 'siteconf', 'PhEDEx', 'storage.xml')
@@ -272,22 +260,25 @@ class TaskProvider(util.Timing):
             (os.path.join(os.path.dirname(__file__), 'data', 'wrapper.sh'), 'wrapper.sh', True),
             (os.path.join(os.path.dirname(__file__), 'data', 'task.py'), 'task.py', True),
             (os.path.join(os.path.dirname(__file__), 'data', 'report.json.in'), 'report.json.in', True),
+            #(os.path.join(os.path.dirname(__file__), '..', '__init__.py'), os.path.join('lobster', '__init__.py'), True),
             (self.parrot_bin, 'bin', True),
-            (self.parrot_lib, 'lib', True),
         ]
 
         # Files to make the task wrapper work without referencing WMCore
         # from somewhere else
-        import WMCore
+        import WMCore as WMCore
         base = os.path.dirname(WMCore.__file__)
+        #base = os.path.join(os.path.dirname(__file__), "..", "WMCore")
         reqs = [
             "__init__.py",
             "Algorithms",
+            "Credential",
             "Configuration.py",
             "DataStructs",
             "FwkJobReport",
             "Services",
             "Storage",
+            "../Utils",
             "WMException.py",
             "WMExceptions.py"
         ]
@@ -340,12 +331,6 @@ class TaskProvider(util.Timing):
 
         tasks = []
         ids = []
-        registration = dict(
-            zip(
-                [t[0] for t in taskinfos],
-                self.config.advanced.dashboard.register_tasks(t[0] for t in taskinfos)
-            )
-        )
 
         for (id, label, files, lumis, unique_arg, merge) in taskinfos:
             wflow = getattr(self.config.workflows, label)
@@ -356,18 +341,11 @@ class TaskProvider(util.Timing):
             inputs.append((os.path.join(jdir, 'parameters.json'), 'parameters.json', False))
             outputs = [(os.path.join(jdir, f), f) for f in ['report.json']]
 
-            monitorid, syncid = registration[id]
-
             config = {
                 'mask': {
                     'files': None,
                     'lumis': None,
                     'events': None
-                },
-                'monitoring': {
-                    'monitorid': monitorid,
-                    'syncid': syncid,
-                    'taskid': self.taskid,
                 },
                 'default host': self.__host,
                 'default ce': self.__ce,
@@ -382,7 +360,8 @@ class TaskProvider(util.Timing):
                 'gridpack': False
             }
 
-            cmd = 'sh wrapper.sh python task.py parameters.json'
+            #cmd = 'sh wrapper.sh python3 task.py parameters.json'
+            cmd = 'sh wrapper.sh task.py parameters.json'
             env = {
                 'LOBSTER_CVMFS_PROXY': self.__cvmfs_proxy,
                 'LOBSTER_FRONTIER_PROXY': self.__frontier_proxy,
@@ -441,8 +420,6 @@ class TaskProvider(util.Timing):
 
         logger.info("creating task(s) {0}".format(", ".join(map(str, ids))))
 
-        self.config.advanced.dashboard.free()
-
         return tasks
 
     def release(self, tasks):
@@ -455,22 +432,12 @@ class TaskProvider(util.Timing):
         summary = ReleaseSummary()
         transfers = defaultdict(lambda: defaultdict(Counter))
 
-        with self.measure('dash'):
-            self.config.advanced.dashboard.update_task_status(
-                (task.tag, dash.DONE) for task in tasks
-            )
-
         for task in tasks:
             with self.measure('updates'):
                 handler = self.__taskhandlers[task.tag]
                 failed, task_update, file_update, unit_update = handler.process(task, summary, transfers)
 
                 wflow = getattr(self.config.workflows, handler.dataset)
-
-            with self.measure('elk'):
-                if self.config.elk:
-                    self.config.elk.index_task(task)
-                    self.config.elk.index_task_update(task_update)
 
             with self.measure('handler'):
                 if failed:
@@ -498,11 +465,6 @@ class TaskProvider(util.Timing):
 
             del self.__taskhandlers[task.tag]
 
-        with self.measure('dash'):
-            self.config.advanced.dashboard.update_task_status(
-                (task.tag, dash.RETRIEVED) for task in tasks
-            )
-
         if len(update) > 0:
             with self.measure('sqlite'):
                 logger.info(summary)
@@ -522,7 +484,7 @@ class TaskProvider(util.Timing):
                         logger.error("error removing {0}:\n{1}".format(task.tag, e))
 
         with self.measure('propagate'):
-            for label, infos in propagate.items():
+            for label, infos in list(propagate.items()):
                 unique_args = getattr(self.config.workflows, label).unique_arguments
                 self.__store.register_files(infos, label, unique_args)
 
@@ -530,17 +492,8 @@ class TaskProvider(util.Timing):
             with self.measure('transfers'):
                 self.__store.update_transfers(transfers)
 
-        if self.config.elk:
-            with self.measure('elk'):
-                try:
-                    self.config.elk.index_summary(self.__store.workflow_status())
-                except Exception as e:
-                    logger.error('ELK failed to index summary:\n{}'.format(e))
-
     def terminate(self):
-        self.config.advanced.dashboard.update_task_status(
-            (str(id), dash.CANCELLED) for id in self.__store.running_tasks()
-        )
+        pass
 
     def done(self):
         left = self.__store.unfinished_units()
@@ -550,15 +503,7 @@ class TaskProvider(util.Timing):
         return self.__store.max_taskid()
 
     def update(self, queue):
-        # update dashboard status for all unfinished tasks.
-        # WAITING_RETRIEVAL is not a valid status in dashboard,
-        # so skipping it for now.
-        exclude_states = (dash.DONE, dash.WAITING_RETRIEVAL)
-        try:
-            self.config.advanced.dashboard.update_tasks(queue, exclude_states)
-        except Exception as e:
-            logger.warning("could not update task states to dashboard")
-            logger.exception(e)
+        pass
 
     def update_stuck(self):
         """Have the unit store updated the statistics for stuck units.

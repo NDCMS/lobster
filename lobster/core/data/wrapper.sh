@@ -29,7 +29,7 @@ date +%s > t_wrapper_start
 
 log "startup" "wrapper started" "echo -e 'hostname: $(hostname)\nkernel: $(uname -a)'"
 
-log "trace" "tracing google" traceroute -w 1 www.google.com
+log "trace" "tracing google" tracepath -m 5 www.google.com
 log "env" "environment at startup" env
 log "cpu" "cpu info" cat /proc/cpuinfo
 
@@ -41,7 +41,6 @@ export LOBSTER_LCG_CP LOBSTER_GFAL_COPY
 # determine grid proxy needs
 LOBSTER_PROXY_INFO=$(command -v grid-proxy-init)
 
-unset PARROT_HELPER
 export PYTHONPATH=python:$PYTHONPATH
 
 if [ -z "$LD_LIBRARY_PATH" ]; then
@@ -94,9 +93,7 @@ elif [ ! \( -f "/cvmfs/cms.cern.ch/cmsset_default.sh" \
 	# Make sure that the cvmfs cache is actually shared, this can save
 	# up to 1 GB per task in disk usage.
 	export PARROT_CVMFS_ALIEN_CACHE=${PARROT_CACHE}/cvmfs
-	export PARROT_HELPER=$(readlink -f ${PARROT_PATH%bin*}lib/libparrot_helper.so)
 
-	log "parrot helper: $PARROT_HELPER"
 	log "cache" "content of $PARROT_CACHE" ls -lt $PARROT_CACHE
 
 	# Variables needed to set symlinks in CVMFS
@@ -108,26 +105,37 @@ elif [ ! \( -f "/cvmfs/cms.cern.ch/cmsset_default.sh" \
 	export OASIS_CERTIFICATES=${OASIS_CERTIFICATES:-/cvmfs/oasis.opensciencegrid.org/mis/certificates}
 	log "OSG certificate location: $OASIS_CERTIFICATES"
 
-	log "testing parrot usage"
-	if [ -n "$(ldd $PARROT_PATH/parrot_run 2>&1 | grep 'not found')" ]; then
-		log "ldd" "linkage of parrot" ldd $PARROT_PATH/parrot_run
-		exit 169
-	else
-		log "parrot OK"
-	fi
+    if [ ! -f /cvmfs/cms.cern.ch/cmsset_default.sh ]
+    then
+        log "testing parrot usage"
+        if [ -n "$(ldd $PARROT_PATH/parrot_run 2>&1 | grep 'not found')" ]; then
+            log "ldd" "linkage of parrot" ldd $PARROT_PATH/parrot_run
+            exit 169
+        else
+            log "parrot OK"
+        fi
 
-	# FIXME the -M could be removed once local site setting via
-	# environment works
-	log "starting parrot to access CMSSW..."
-	exec $PARROT_PATH/parrot_run -M /cvmfs/cms.cern.ch/SITECONF/local=$PWD/siteconf -M /sbin/ifconfig=/bin/echo -t "$PARROT_CACHE/ex_parrot_$(whoami)" -p "$HTTP_PROXY" bash $0 "$*"
-	# exec $PARROT_PATH/parrot_run -t "$PARROT_CACHE/ex_parrot_$(whoami)" bash $0 "$*"
+        # FIXME the -M could be removed once local site setting via
+        # environment works
+        log "starting parrot to access CMSSW..."
+        exec $PARROT_PATH/parrot_run -M /cvmfs/cms.cern.ch/SITECONF/local=$PWD/siteconf -M /sbin/ifconfig=/bin/echo -t "$PARROT_CACHE/ex_parrot_$(whoami)" -p "$HTTP_PROXY" bash $0 "$*"
+        # exec $PARROT_PATH/parrot_run -t "$PARROT_CACHE/ex_parrot_$(whoami)" bash $0 "$*"
+    fi
 fi
 
 log "sourcing CMS setup"
 source /cvmfs/cms.cern.ch/cmsset_default.sh || exit_on_error $? 175 "Failed to source CMS"
 
-slc=$(egrep "Red Hat Enterprise|Scientific|CentOS" /etc/redhat-release | sed 's/.*[rR]elease \([0-9]*\).*/\1/')
-arch=$(echo sandbox-${LOBSTER_CMSSW_VERSION}-slc${slc}*.tar.bz2 | grep -oe "slc${slc}_[^.]*")
+slc=$(sed -n 's/.*[Rr]elease \([0-9][0-9]*\).*/\1/p' /etc/redhat-release)
+if [[ "$slc" == "7" ]]; then
+    prefix="slc"
+else
+    prefix="el"
+fi
+arch=$(echo sandbox-${LOBSTER_CMSSW_VERSION}-${prefix}${slc}_*.tar.bz2 | grep -oe "${prefix}${slc}_[^.]*")
+#arch=$(echo sandbox-${LOBSTER_CMSSW_VERSION}-el${slc}_*.tar.bz2 | grep -oe "el${slc}_[^.]*")
+#slc=$(egrep "Red Hat Enterprise|Scientific|CentOS" /etc/redhat-release | sed 's/.*[rR]elease \([0-9]*\).*/\1/')
+#arch=$(echo sandbox-${LOBSTER_CMSSW_VERSION}-slc${slc}*.tar.bz2 | grep -oe "slc${slc}_[^.]*")
 
 if [ -z "$LOBSTER_PROXY_INFO" -o \( -z "$LOBSTER_LCG_CP" -a -z "$LOBSTER_GFAL_COPY" \) ]; then
 	log "sourcing OSG setup"
@@ -143,6 +151,12 @@ log "dir" "working directory at startup" ls -l
 
 log "creating new release $LOBSTER_CMSSW_VERSION for scram arch $arch"
 
+export HOME="$PWD"
+mkdir -p "$HOME"
+
+log "Home diretory is made (added by Reza)"
+
+
 export SCRAM_ARCH=$arch
 scramv1 project -f CMSSW $LOBSTER_CMSSW_VERSION || exit_on_error $? 173 "Failed to create new release"
 
@@ -154,19 +168,32 @@ cd $LOBSTER_CMSSW_VERSION
 eval $(scramv1 runtime -sh) || exit_on_error $? 174 "The command 'cmsenv' failed!"
 cd "$basedir"
 
-log "top" "machine load" top -Mb\|head -n 50
+log "top" "machine load" top -em b\|head -n 50
 log "env" "environment before execution" env
 log "wrapper ready"
 date +%s > t_wrapper_ready
 
 log "dir" "working directory before execution" ls -l
 
-$*
+if [[ "$slc" == "7" ]]; then
+    python=python
+else
+    python=python3
+fi
+$python -m ensurepip --user
+$python -m pip install --user future
+
+echo "Command to be executed: $python $*"
+
+$python $*
 res=$?
+
 
 log "dir" "working directory after execution" ls -l
 
 log "wrapper done"
 log "final return status = $res"
+
+echo "Command finished with status $res"
 
 exit $res

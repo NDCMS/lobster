@@ -39,9 +39,6 @@ class Terminate(Command):
         logger.debug("stack:\n{0}".format(''.join(traceback.format_stack())))
         util.register_checkpoint(config.workdir, 'KILLED', 'PENDING')
 
-        if config.elk:
-            config.elk.end()
-
 
 class Process(Command, util.Timing):
 
@@ -94,10 +91,6 @@ class Process(Command, util.Timing):
                                          [getattr(stats, a) for a in self.log_attributes]
                                          )) + "\n"
                             )
-
-        if self.config.elk:
-            stats = self.queue.stats_hierarchy
-            self.config.elk.index_stats(now, left, self.times, self.log_attributes, stats, category)
 
     def setup(self, argparser):
         argparser.add_argument('--finalize', action='store_true', default=False,
@@ -288,14 +281,18 @@ class Process(Command, util.Timing):
                         proxy_email_sent = True
 
                 for category, cmd, id, inputs, outputs, env, dir in tasks:
+                    # We need to isolate the task environment
+                    # completely. We'll do this with "env -i" but as a
+                    # result, we'll need to pass in any environmental
+                    # variables that way.  Any attempt to pass them
+                    # through WQ will result in "env -i" wiping them
+                    # out.                    
+                    cmd = 'env -i ' + ' '.join(['{}="{}"'.format(k,v) for k,v in list(env.items())]) + ' ' + cmd
                     task = wq.Task(cmd)
                     task.specify_category(category)
                     task.specify_tag(id)
                     task.specify_max_retries(wq_max_retries)
                     task.specify_monitor_output(os.path.join(dir, 'resource_monitor'))
-
-                    for k, v in env.items():
-                        task.specify_environment_variable(k, v)
 
                     for (local, remote, cache) in inputs:
                         cache_opt = wq.WORK_QUEUE_CACHE if cache else wq.WORK_QUEUE_NOCACHE
@@ -371,7 +368,5 @@ class Process(Command, util.Timing):
         if units_left == 0:
             logger.info("no more work left to do")
             util.sendemail("Your Lobster project is done!", self.config)
-            if self.config.elk:
-                self.config.elk.end()
             if action:
                 action.take(True)

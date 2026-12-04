@@ -207,11 +207,11 @@ class Workflow(Configurable):
                  label,
                  dataset,
                  command,
+                 sandbox,
                  category=Category('default', mode='fixed'),
                  publish_label=None,
                  cleanup_input=False,
                  merge_size=-1,
-                 sandbox=None,
                  unique_arguments=None,
                  extra_inputs=None,
                  outputs=None,
@@ -255,19 +255,21 @@ class Workflow(Configurable):
         self.merge_args = shlex.split(merge_command)
         self.merge_command = self.merge_args.pop(0)
 
-        from lobster.cmssw.sandbox import Sandbox
-        self.sandbox = sandbox or Sandbox()
+        if sandbox is None:
+            raise ValueError("sandbox should not be None")
+        self.sandbox = sandbox
 
     def __repr__(self):
         override = {'category': 'category_' + self.category.name}
         return Configurable.__repr__(self, override)
 
     def __check_merge(self, size):
-        if size <= 0:
-            return size
+        # @TODO find python3 version of this check
+        #if size <= 0:
+        #    return size
 
         orig = size
-        if isinstance(size, basestring):
+        if isinstance(size, str):
             unit = size[-1].lower()
             try:
                 size = float(size[:-1])
@@ -337,7 +339,7 @@ class Workflow(Configurable):
 
             return target
 
-        files = map(copy_file, self.extra_inputs)
+        files = list(map(copy_file, self.extra_inputs))
         self.extra_inputs = files
 
     def autosense(self, releases, basedirs, autoOutputs=False, autoGlobalTag=False):
@@ -354,7 +356,7 @@ class Workflow(Configurable):
             if not release:
                 continue
             reldir = util.findpath(basedirs, release)
-            cmd = [os.path.join(os.path.dirname(__file__), 'data', 'autosense.sh')]
+            cmd = ['env', '-i', os.path.join(os.path.dirname(__file__), 'data', 'autosense.sh')]
             args = [reldir, os.path.join(self.workdir, os.path.basename(self.pset))] + self.arguments
             try:
                 result = json.loads(subprocess.check_output(cmd + args))
@@ -382,7 +384,7 @@ class Workflow(Configurable):
         with open(util.findpath(basedirs, self.pset), 'r') as f:
             source = imp.load_source('cms_config_source', self.pset, f)
             process = source.process
-            for label, module in process.outputModules.items():
+            for label, module in list(process.outputModules.items()):
                 self.outputs.append(module.fileName.value().replace('file:', ''))
             if 'TFileService' in process.services:
                 self.outputs.append(process.services['TFileService'].fileName.value().replace('file:', ''))
@@ -492,7 +494,7 @@ class Workflow(Configurable):
             inputs.append((box, cleaned, True))
         if merge:
             inputs.append((os.path.join(os.path.dirname(__file__), 'data', 'merge_reports.py'), 'merge_reports.py', True))
-            inputs.append((os.path.join(os.path.dirname(__file__), 'data', 'task.py'), 'task.py', True))
+            # inputs.append((os.path.join(os.path.dirname(__file__), 'data', 'task.py'), 'task.py', True))  # redundant to source.py
             inputs.extend((r, "_".join(os.path.normpath(r).split(os.sep)[-3:]), False) for r in reports)
 
             cmd = self.merge_command

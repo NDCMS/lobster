@@ -31,20 +31,15 @@ class Sandbox(lobster.core.Sandbox):
             directory of the release used.
         release : str
             The path to the CMSSW release to be used as a sandbox.
-            Defaults to the environment variable `LOCALRT`.
     """
 
     _mutable = {}
 
-    def __init__(self, include=None, release=None, blacklist=None, recycle=None):
+    def __init__(self, release=None, include=None, blacklist=None, recycle=None):
+        if (release is None) == (recycle is None):
+            raise AttributeError("Exactly one of release or recycle should be different from None.")
         super(Sandbox, self).__init__(recycle, blacklist)
-        if release:
-            self.release = os.path.expandvars(os.path.expanduser(release))
-        else:
-            try:
-                self.release = os.environ['LOCALRT']
-            except KeyError:
-                raise AttributeError("Need to be either in a `cmsenv` or specify a sandbox release!")
+        self.release = os.path.expandvars(os.path.expanduser(release))
         self.include = include or []
 
     def __release2filename(self, indir, rel, arch):
@@ -52,7 +47,7 @@ class Sandbox(lobster.core.Sandbox):
         path of a release.
         """
         p = os.path.abspath(os.path.expandvars(os.path.expanduser(indir)))
-        return "sandbox-{r}-{v}-{d}.tar.bz2".format(r=rel, v=arch, d=hashlib.sha1(p).hexdigest()[:7])
+        return "sandbox-{r}-{v}-{d}.tar.bz2".format(r=rel, v=arch, d=hashlib.sha1(str(p).encode("utf-8")).hexdigest()[:7])
 
     def __dontpack(self, fn):
         res = ('/.' in fn and '/.SCRAM' not in fn) or '/CVS/' in fn
@@ -71,6 +66,8 @@ class Sandbox(lobster.core.Sandbox):
 
     def _get_cmssw_arch(self, dirname):
         candidates = glob.glob('{}/.SCRAM/slc*'.format(dirname))
+        if len(candidates) != 1:
+            candidates = glob.glob('{}/.SCRAM/el*'.format(dirname))
         if len(candidates) != 1:
             raise AttributeError("Can't determine SCRAM arch!")
         return os.path.basename(candidates[0])
@@ -128,7 +125,8 @@ class Sandbox(lobster.core.Sandbox):
             outname = os.path.join(rtname, sandboxname)
             logger.debug("packing {0}".format(subdir))
 
-            tarball.add(inname, outname, exclude=ignore_file)
+            # tarball.add(inname, outname, filter=ignore_file)
+            tarball.add(inname, outname)
 
         tarball.close()
 

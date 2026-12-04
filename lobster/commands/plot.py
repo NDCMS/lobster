@@ -39,7 +39,7 @@ matplotlib.rc('figure', figsize=(8, 1.5))
 matplotlib.rc('figure.subplot', left=0.09, right=0.96, bottom=0.275)
 matplotlib.rc('hatch', linewidth=.3)
 matplotlib.rc('font', size=7)
-matplotlib.rc('font', **{'sans-serif': 'Liberation Sans', 'family': 'sans-serif'})
+# matplotlib.rc('font', **{'sans-serif': 'Liberation Sans', 'family': 'sans-serif'})
 
 logger = logging.getLogger('lobster.plotting')
 
@@ -69,13 +69,13 @@ def split_by_column(a, col, key=lambda x: x, threshold=None):
     """
     keys = np.unique(a[col])
     vals = [a[a[col] == v] for v in keys]
-    keys = map(key, keys)
+    keys = list(map(key, keys))
 
     if threshold:
         total = float(len(a))
-        others = filter(lambda v: len(v) / total < threshold, vals)
-        keys, vals = zip(*filter(lambda (k, v): len(v) /
-                                 total >= threshold, zip(keys, vals)))
+        others = [v for v in vals if len(v) / total < threshold]
+        keys, vals = list(zip(*[k_v for k_v in zip(keys, vals) if len(k_v[1]) /
+                                 total >= threshold]))
         if len(others) > 0:
             keys += ("Other", )
             vals += (np.concatenate(others), )
@@ -94,7 +94,7 @@ def unpack(arg):
             logger.info("skipping {0}".format(source))
             return
         logger.info("unpacking {0}".format(source))
-        with open(target, 'w') as output:
+        with open(target, 'wb') as output:  # 2to3 conversion manual fix, make read/write modes match
             input = gzip.open(source, 'rb')
             output.writelines(input)
             input.close()
@@ -139,12 +139,13 @@ def mp_pie(vals, labels, name, plotdir=None, **kwargs):
         ax.set_prop_cycle(monochrome)
 
     newlabels = []
-    total = sum(vals)
-    for label, val in zip(labels, vals):
-        if float(val) / total < .025:
-            newlabels.append('')
-        else:
-            newlabels.append(label)
+    total = sum(vals)  # total == 0 causes division error
+    if total != 0:
+        for label, val in zip(labels, vals):
+            if float(val) / total < .025:
+                newlabels.append('')
+            else:
+                newlabels.append(label)
 
     with open(os.path.join(plotdir, name + '.dat'), 'w') as f:
         for l, v in zip(labels, vals):
@@ -160,7 +161,7 @@ def mp_pie(vals, labels, name, plotdir=None, **kwargs):
     boxes = []
     newlabels = []
     for patch, text, label in zip(patches, texts, labels):
-        if isinstance(label, basestring) and len(text.get_text()) == 0 and len(label) > 0:
+        if isinstance(label, str) and len(text.get_text()) == 0 and len(label) > 0:
             boxes.append(patch)
             newlabels.append(label)
 
@@ -286,7 +287,7 @@ def mp_plot(a, xlabel, stub=None, ylabel='tasks', bins=50, modes=None, ymax=None
                 if '/' not in ylabel:
                     ax.set_ylabel('{} / {:.0f} min'.format(ylabel,
                                                            (bins[1] - bins[0]) * 24 * 60.))
-            else:
+            elif float('inf') not in a:  # error passing inf to hist
                 ax.hist([y for (x, y) in a], bins=bins,
                         histtype='stepfilled', stacked=True, **kwargs)
         elif mode & Plotter.PROF:
@@ -365,10 +366,10 @@ def mp_plot(a, xlabel, stub=None, ylabel='tasks', bins=50, modes=None, ymax=None
                 var = np.std(y)
                 med = np.median(y)
                 stats[label] = (avg, var, med)
-            info = u"{0}μ = {1:.3g}, σ = {2:.3g}, median = {3:.3g}"
+            info = "{0}μ = {1:.3g}, σ = {2:.3g}, median = {3:.3g}"
             t = ax.text(0.75, 0.7,
                         '\n'.join([info.format(label + ': ' if len(stats) > 1 else '', avg, var, med)
-                                   for label, (avg, var, med) in stats.items()]),
+                                   for label, (avg, var, med) in list(stats.items())]),
                         ha="center", va="center", transform=ax.transAxes, backgroundcolor='w')
             t.set_bbox({'color': 'w', 'alpha': .5, 'edgecolor': 'w'})
 
@@ -517,9 +518,9 @@ class Plotter(object):
                               'lobster_stats_{}.log'.format(category))
 
         with open(fn) as f:
-            headers = dict(map(lambda (a, b): (b, a),
-                               enumerate(f.readline()[1:].split())))
-        stats = np.loadtxt(fn)
+            headers = dict([(a_b[1], a_b[0]) for a_b in enumerate(f.readline()[1:].split())])
+        #stats = np.loadtxt(fn)
+        stats=np.genfromtxt(fn)
 
         # fix units of time
         stats[:, 0] /= 1e6
@@ -777,7 +778,7 @@ class Plotter(object):
         ind = ind[np.argsort(errors[ind])]
         failures = failures[ind][::-1]
         table = [["All"] + list(failures)]
-        for h, c in reversed(zip(hosts, counts)):
+        for h, c in reversed(list(zip(hosts, counts))):
             host_tasks = failed_tasks[failed_tasks['host'] == h]
             table.append(
                 [h, c] + [len(host_tasks[host_tasks['exit_code'] == f]) for f in failures])
@@ -805,7 +806,7 @@ class Plotter(object):
             'time_internal', 'time_polling', 'time_application'
         ]
         lobster_labels = ['status', 'create', 'action', 'update', 'fetch', 'return']
-        return_labels = ['dash', 'handler', 'updates', 'elk', 'transfers', 'cleanup', 'propagate', 'sqlite']
+        return_labels = ['handler', 'updates', 'transfers', 'cleanup', 'propagate', 'sqlite']
 
         times = stats[:, headers['timestamp']]
         centers = ((times + np.roll(times, 1, 0)) * 0.5)[1:]
@@ -822,7 +823,7 @@ class Plotter(object):
         return_stats = dict((label, diff('source_' + label)) for label in return_labels)
 
         time_diff = ((times - np.roll(times, 1, 0)) * 1e6)[1:]
-        everything = np.sum(lobster_stats.values(), axis=0)
+        everything = np.sum(list(lobster_stats.values()), axis=0)
         other = time_diff - everything
 
         self.plot(
@@ -845,7 +846,7 @@ class Plotter(object):
         )
         wq_stats['idle'] = (idle_total - np.roll(idle_total, 1, 0))[1:]
 
-        everything = np.sum(wq_stats.values(), axis=0)
+        everything = np.sum(list(wq_stats.values()), axis=0)
         other = lobster_stats['fetch'] - everything
 
         self.plot(
@@ -860,14 +861,14 @@ class Plotter(object):
             ymax=1.
         )
 
-        everything = np.sum(return_stats.values(), axis=0)
+        everything = np.sum(list(return_stats.values()), axis=0)
         other = lobster_stats['return'] - everything
 
         self.plot(
             [
-                (centers, np.divide(return_stats[label], everything)) for label in return_labels
+                (centers, np.divide(return_stats[label], everything)) for label in return_labels # @TODO error: RuntimeWarning: invalid value encountered in divide
             ] + [
-                (centers, np.divide(other, everything))
+                (centers, np.divide(other, everything)) # @TODO error: RuntimeWarning: invalid value encountered in divide
             ],
             'Return fraction', os.path.join(category, 'return-fraction'),
             modes=[Plotter.STACK | Plotter.TIME],
@@ -960,7 +961,8 @@ class Plotter(object):
 
         if len(good_tasks) > 0:
             def integrate_wall(q):
-                def integrate((x, y)):
+                def integrate(xxx_todo_changeme):
+                    (x, y) = xxx_todo_changeme
                     indices = np.logical_and(stats[:, 0] >= x, stats[:, 0] < y)
                     values = stats[indices, headers[q]]
                     if len(values) > 0:
@@ -968,7 +970,7 @@ class Plotter(object):
                     return 0
                 return integrate
 
-            walltime = np.array(map(integrate_wall('committed_cores'), zip(edges[:-1], edges[1:])))
+            walltime = np.array(list(map(integrate_wall('committed_cores'), list(zip(edges[:-1], edges[1:])))))
             cputime = self.updatecpu(success_tasks, edges)
 
             centers = [(x + y) / 2 for x, y in zip(edges[:-1], edges[1:])]
@@ -995,7 +997,7 @@ class Plotter(object):
                 modes=[Plotter.HIST | Plotter.TIME]
             )
 
-            walltime = np.array(map(integrate_wall('total_cores'), zip(edges[:-1], edges[1:])))
+            walltime = np.array(list(map(integrate_wall('total_cores'), list(zip(edges[:-1], edges[1:])))))
             walltime[walltime == 0] = 1e-6
 
             ratio = np.nan_to_num(np.divide(cputime * 1.0, walltime))
@@ -1248,7 +1250,7 @@ class Plotter(object):
                  for xs in fail_values],
                 'Failed tasks', os.path.join(subdir, 'failed-tasks'),
                 modes=[Plotter.HIST | Plotter.TIME],
-                label=map(str, fail_labels)
+                label=list(map(str, fail_labels))
             )
 
             self.plot(
@@ -1329,7 +1331,7 @@ class Plotter(object):
 
             data = []
             labels = []
-            for label, (headers, stats) in self.__category_stats.items():
+            for label, (headers, stats) in list(self.__category_stats.items()):
                 data.append((stats[:, headers['timestamp']],
                              stats[:, headers['tasks_running']]))
                 labels.append(label)
@@ -1377,7 +1379,7 @@ class Plotter(object):
             for dirpath, dirnames, filenames in os.walk(logdir):
                 logs = [os.path.join(dirpath, fn)
                         for fn in filenames if fn.endswith('.log')]
-                map(os.unlink, logs)
+                list(map(os.unlink, logs))
         else:
             os.makedirs(logdir)
 
@@ -1390,7 +1392,8 @@ class Plotter(object):
 
         labels = [w.label for w in self.config.workflows]
 
-        with open(os.path.join(self.__plotdir, 'all', 'index.html'), 'w') as f:
+        # the render() call below is returning bytes instead of str, so we'll write the data in raw mode
+        with open(os.path.join(self.__plotdir, 'all', 'index.html'), 'wb') as f:
             f.write(wflow.render(
                 id=self.config.label,
                 label='all workflows',
@@ -1407,8 +1410,8 @@ class Plotter(object):
             ).encode('utf-8'))
 
         def add_total(summaries):
-            numbers = zip(*[s[1:-2] for s in summaries])
-            total = map(sum, numbers)
+            numbers = list(zip(*[s[1:-2] for s in summaries]))
+            total = list(map(sum, numbers))
             total_mergeable = sum([s[-9] for s in summaries if
                                    getattr(self.config.workflows, s[0], None) and
                                    getattr(self.config.workflows, s[0]).merge_size > 0])
@@ -1451,7 +1454,7 @@ class Plotter(object):
             summary = add_total([xs for xs in summary_data if xs[0] in labels])
             category_summary_data.append([label] + summary[-1][1:])
 
-            with open(os.path.join(self.__plotdir, label, 'index.html'), 'w') as f:
+            with open(os.path.join(self.__plotdir, label, 'index.html'), 'wb') as f:
                 f.write(wflow.render(
                     id=self.config.label,
                     label=label,
@@ -1469,7 +1472,7 @@ class Plotter(object):
 
         # Add the total from the unit store query
         category_summary_data.append(summary_data[-1])
-        with open(os.path.join(self.__plotdir, 'index.html'), 'w') as f:
+        with open(os.path.join(self.__plotdir, 'index.html'), 'wb') as f:
             f.write(overview.render(
                 id=self.config.label,
                 plot_time=time.time(),

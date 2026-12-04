@@ -13,11 +13,10 @@ setup(
     packages=[
         'lobster',
         'lobster.cmssw',
-        'lobster.cmssw.commands',
         'lobster.core',
         'lobster.commands',
         'lobster.monitor',
-        'lobster.monitor.elk'
+        #'lobster.WMCore',
     ],
     package_data={'lobster': [
         'core/data/autosense.sh',
@@ -33,30 +32,11 @@ setup(
         'commands/data/gh.png',
         'commands/data/styles.css',
         'commands/data/category.html',
-        'monitor/elk/data/index/*.json',
-        'monitor/elk/data/dash/*.json',
-        'monitor/elk/data/vis/*.json',
-        'monitor/elk/data/*.json'
     ]},
     install_requires=[
-        'argparse',
-        'elasticsearch>=5.0.0,<6.0.0',
-        'elasticsearch_dsl>=5.0.0,<6.0.0',
-        'httplib2',  # actually a WMCore dependency
-        'jinja2',
-        'matplotlib',
-        'nose',
-        'numpy>=1.9',
-        'psutil',
-        'python-cjson',  # actually a DBS dependency
-        'python-daemon',
-        'python-dateutil',
-        'pytz',
-        'pyxdg',
-        'requests',
-        'retrying',
-        'snakebite>=2.11,<3.0',
-        'wmcore==1.1.1rc7'
+        #'httplib2',  # actually a WMCore dependency
+        #'python-cjson',  # actually a DBS dependency
+        #'wmcore==1.1.1rc7'  # wmcore has deps we can't resolve, so we're adding the needed classes to lobster
     ],
     entry_points={
         'console_scripts': ['lobster = lobster.ui:boil']

@@ -2,17 +2,14 @@ import logging
 import os
 import random
 import re
-if 'LOBSTER_SKIP_HADOOP' not in os.environ:
-    import snakebite.client
-    import snakebite.errors
 import subprocess
 import xml.dom.minidom
 
 from contextlib import contextmanager
 from lobster.util import Configurable
 
-import Chirp as chirp
-
+# import Chirp as chirp
+import ndcctools.chirp as chirp  # change to this for more recent versions of cctools, e.g 7.11.1
 
 logger = logging.getLogger('lobster.se')
 
@@ -46,7 +43,7 @@ class FileSystem(object):
             lasterror = None
             for imp in FileSystem._defaults:
                 try:
-                    return imp.fixresult(getattr(imp, attr)(*map(imp.lfn2pfn, args), **kwargs))
+                    return imp.fixresult(getattr(imp, attr)(*list(map(imp.lfn2pfn, args)), **kwargs))
                 except imp.errors as e:
                     logger.debug(
                         "method {0} of {1} failed with {2}, using args {3}, {4}".format(attr, imp, e, args, kwargs))
@@ -133,11 +130,11 @@ class StorageElement(object):
         def pfn2lfn(p):
             return p.replace(self._pfnprefix, '', 1)
 
-        if isinstance(res, basestring):
+        if isinstance(res, str):
             return pfn2lfn(res)
 
         try:
-            return map(pfn2lfn, res)
+            return list(map(pfn2lfn, res))
         except TypeError:
             return res
 
@@ -187,7 +184,7 @@ class Local(StorageElement):
             os.chmod(path, mode)
 
     def permissions(self, path):
-        return os.stat(path).st_mode & 0777
+        return os.stat(path).st_mode & 0o777
 
     def remove(self, *paths):
         for path in paths:
@@ -195,64 +192,6 @@ class Local(StorageElement):
                 os.remove(path)
             except OSError:
                 pass
-
-
-class Hadoop(StorageElement):
-
-    def __init__(self, host, port, pfnprefix='/hadoop'):
-        super(Hadoop, self).__init__(pfnprefix)
-        self.__c = snakebite.client.Client(host, int(port))
-
-    @property
-    def errors(self):
-        return (Exception,)
-
-    def exists(self, path):
-        try:
-            self.__c.stat([path])
-            return True
-        except snakebite.errors.FileNotFoundException:
-            return False
-
-    def getsize(self, path):
-        return self.__c.stat([path])['blocksize']
-
-    def isdir(self, path):
-        return self.__c.stat([path])['file_type'] == 'd'
-
-    def isfile(self, path):
-        return self.__c.stat([path])['file_type'] == 'f'
-
-    def ls(self, path):
-        for data in self.__c.ls([path]):
-            yield data['path']
-
-    def mkdir(self, path, mode):
-        for data in self.__c.mkdir([path], mode=mode):
-            pass
-
-    def permissions(self, path):
-        return self.__c.stat([path])['permission']
-
-    def remove(self, *paths):
-        """Remove paths.
-
-        First try passing the entire list of paths to be removed. This
-        approach is almost instantaneous, but fails if any of the paths
-        do not exist. In that case, we try again, one by one. This takes
-        tens of milliseconds per path, but ensures that any paths that
-        do exist are removed.
-
-        """
-        try:
-            for data in self.__c.delete(list(paths)):
-                pass
-        except snakebite.errors.FileNotFoundException:
-            for path in paths:
-                try:
-                    self.__c.delete([path]).next()
-                except snakebite.errors.FileNotFoundException:
-                    pass
 
 
 class Chirp(StorageElement):
@@ -289,75 +228,11 @@ class Chirp(StorageElement):
             self.__c.chmod(str(path), mode)
 
     def permissions(self, path):
-        return self.__c.stat(str(path)).mode & 0777
+        return self.__c.stat(str(path)).mode & 0o777
 
     def remove(self, *paths):
         for path in paths:
             self.__c.rm(str(path))
-
-
-class SRM(StorageElement):
-
-    def __init__(self, pfnprefix):
-        super(SRM, self).__init__(pfnprefix)
-
-    def execute(self, cmd, *paths, **kwargs):
-        cmds = cmd.split()
-        args = ['gfal-' + cmds[0]] + cmds[1:] + list(paths)
-        try:
-            p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={})
-            pout, err = p.communicate()
-            if p.returncode != 0 and not kwargs.get('safe', False):
-                msg = "Failed to execute '{0}':\n{1}\n{2}".format(' '.join(args), err, pout)
-                raise IOError(msg)
-        except OSError:
-            raise AttributeError("srm utilities not available")
-        return pout
-
-    def exists(self, path):
-        try:
-            self.execute('stat', path)
-            return True
-        except Exception:
-            return False
-
-    def getsize(self, path):
-        output = self.execute('stat', path)
-        return output.splitlines()[1].split()[1]
-
-    def isdir(self, path):
-        try:
-            output = self.execute('stat', path)
-            return 'directory' in output.splitlines()[1]
-        except Exception:
-            return False
-
-    def isfile(self, path):
-        try:
-            output = self.execute('stat', path)
-            return 'regular file' in output.splitlines()[1]
-        except Exception:
-            return False
-
-    def ls(self, path):
-        for p in self.execute('ls', path).splitlines():
-            yield os.path.join(path, p)
-
-    def mkdir(self, path, mode=None):
-        self.execute('mkdir -p', path)
-
-    def permissions(self, path):
-        output = self.execute('stat', path)
-        try:
-            return int(output.splitlines()[2][9:13], 8)
-        except IndexError:
-            raise IOError
-
-    def remove(self, *paths):
-        while len(paths) != 0:
-            # FIXME safe is active because SRM does not care about directories.
-            self.execute('rm -r', *(paths[:50]), safe=True)
-            paths = paths[50:]
 
 
 class XrootD(StorageElement):
@@ -374,12 +249,13 @@ class XrootD(StorageElement):
             protocol, server, path = url_re.match(path).groups()
             args = ['xrdfs', server] + cmds + [path]
             try:
-                p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={})
-                pout, err = p.communicate()
+                # p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={})
+                # pout, err = p.communicate()
+                p = subprocess.run(args, capture_output=True, text=True)
                 if p.returncode != 0 and not kwargs.get('safe', False):
                     msg = "Failed to execute '{0}':\n{1}\n{2}".format(' '.join(args), err, pout)
                     raise IOError(msg)
-                output.append(pout)
+                output.append(p.stdout)
             except OSError:
                 raise AttributeError("xrd utilities not available")
         return '/n'.join(output)
@@ -404,7 +280,7 @@ class XrootD(StorageElement):
     def isdir(self, path):
         try:
             output = self.execute('stat', path)
-            for line in output.splitlines():
+            for line in output.strip("\n").splitlines():
                 field, value = line.split(':', 1)
                 if field == 'Flags':
                     # Do some silly stuff to get the flags...
@@ -441,6 +317,19 @@ class XrootD(StorageElement):
     def mkdir(self, path, mode=None):
         self.execute('mkdir -p', path)
 
+    def permissions(self, path):
+        try:
+            output = self.execute('stat', path)
+            for line in output.strip("\n").splitlines():
+                field, value = line.split(':', 1)
+                if field == 'Mode':
+                    mode = int(value.strip())
+                    return (mode & 0o777)
+            # If we got here, never found any mention of flags, just say false.
+            return False
+        except Exception:
+            return False
+
     def remove(self, *paths):
         # It doesn't seem like Xrdfs supports either recursive or batch removal, so let's do it one at a time.
         for path in paths:
@@ -458,17 +347,14 @@ class StorageConfiguration(Configurable):
     Container for storage element configuration.
 
     Uses URLs of the form `{protocol}://{server}/{path}` to specify input
-    and output locations, where the `server` is omitted for `file` and
-    `hadoop` access.  All output URLs should point to the same physical
+    and output locations, where the `server` is omitted for `file` access.
+    All output URLs should point to the same physical
     storage, to ensure consistent data handling.  Storage elements within
-    CMS, as in `T2_CH_CERN` will be expanded for the `srm` and `root`
+    CMS, as in `T2_CH_CERN` will be expanded for the `root`
     protocol.  Protocols supported:
 
     * `file`
-    * `gsiftp`
-    * `hadoop`
     * `chirp`
-    * `srm`
     * `root`
 
     The `chirp` protocol requires an instance of a `Chirp` server.
@@ -511,8 +397,6 @@ class StorageConfiguration(Configurable):
 
     # Map protocol shorthands to actual protocol names
     __protocols = {
-        'gsiftp': 'gsiftp',
-        'srm': 'srmv2',
         'root': 'xrootd'
     }
 
@@ -560,11 +444,11 @@ class StorageConfiguration(Configurable):
         for e in doc.getElementsByTagName("lfn-to-pfn"):
             if e.attributes["protocol"].value != protocol:
                 continue
-            if 'destination-match' in e.attributes.keys() and \
+            if 'destination-match' in list(e.attributes.keys()) and \
                     not re.match(e.attributes['destination-match'].value, site):
                 continue
             if path and len(path) > 0 and \
-                    'path-match' in e.attributes.keys() and \
+                    'path-match' in list(e.attributes.keys()) and \
                     re.match(e.attributes['path-match'].value, path) is None:
                 continue
 
@@ -623,11 +507,6 @@ class StorageConfiguration(Configurable):
                         raise AttributeError("cannot access chirp server")
             elif protocol == 'file':
                 yield Local(path)
-            elif protocol == 'hdfs':
-                host, port = server.split(':')
-                yield Hadoop(host, port, path)
-            elif protocol == 'srm':
-                yield SRM(url)
             elif protocol == 'root':
                 yield XrootD(url)
             else:

@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 from collections import defaultdict, Counter
 from contextlib import contextmanager
@@ -20,12 +20,10 @@ import time
 import traceback
 import xml.dom.minidom
 
-sys.path.append('python')
+sys.path.append('lobster')
 
 from WMCore.DataStructs.LumiList import LumiList
 from WMCore.FwkJobReport.Report import Report
-from WMCore.Services.Dashboard.DashboardAPI import DashboardAPI
-from WMCore.Storage.SiteLocalConfig import loadSiteLocalConfig
 
 import ROOT
 
@@ -35,28 +33,6 @@ ROOT.gErrorIgnoreLevel = ROOT.kError
 
 from ROOT import TFile
 
-
-class Dash(object):
-
-    def __init__(self):
-        # self.__api = DashboardAPI(logr=logging.getLogger('mona'))
-        self.__api = DashboardAPI()
-
-    def configure(self, config):
-        self.__jobid = str(config['monitoring']['monitorid'])
-        self.__taskid = str(config['monitoring']['taskid'])
-        self.__syncid = str(config['monitoring']['syncid'])
-
-    def __call__(self, params):
-        # We need the context to actually configure dashboard reporting
-        with self.__api as dashboard:
-            params['MessageType'] = 'jobRuntime'
-            params['MessageTS'] = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())
-            params['taskId'] = self.__taskid
-            params['jobId'] = self.__jobid
-            params['sid'] = self.__syncid
-            params['SyncGridJobId'] = self.__syncid
-            dashboard.apMonSend(params)
 
 
 class Mangler(logging.Formatter):
@@ -78,7 +54,7 @@ class Mangler(logging.Formatter):
             fmt = '{chevron} {context}: {message}'
         else:
             fmt = '{chevron} {message}'
-        chevron = '>' * (record.levelno / logging.DEBUG + 1)
+        chevron = '>' * int(record.levelno / logging.DEBUG + 1)
         return fmt.format(chevron=chevron, message=record.msg, date=time.strftime("%c"), context=self.context)
 
 
@@ -218,20 +194,39 @@ def run_subprocess(*args, **kwargs):
 
 
 def calculate_alder32(data):
-    """Try to calculate checksums for output files.
-    """
-
-    for fn in data['files']['output_info'].keys():
+    """Try to calculate checksums for output files."""
+    for fn in list(data['files']['output_info'].keys()):
         checksum = '0'
         try:
-            p = subprocess.Popen(['edmFileUtil', '-a', fn], stdout=subprocess.PIPE)
+            p = subprocess.Popen(
+                ['edmFileUtil', '-a', fn],
+                stdout=subprocess.PIPE,
+                text=True
+            )
             stdout = p.communicate()[0]
 
             if p.returncode == 0:
                 checksum = stdout.split()[-2]
         except Exception:
             pass
+
         data['files']['output_info'][fn]['adler32'] = checksum
+
+#def calculate_alder32(data):
+#    """Try to calculate checksums for output files.
+#    """
+#
+#    for fn in list(data['files']['output_info'].keys()):
+#        checksum = '0'
+#        try:
+#            p = subprocess.Popen(['edmFileUtil', '-a', fn], stdout=subprocess.PIPE)
+#            stdout = p.communicate()[0]
+#
+#            if p.returncode == 0:
+#                checksum = stdout.split()[-2]
+#        except Exception:
+#            pass
+#        data['files']['output_info'][fn]['adler32'] = checksum
 
 
 def check_execution(exitcode, update=None, timing=None):
@@ -272,7 +267,7 @@ def check_execution(exitcode, update=None, timing=None):
                         logger.debug(l)
                 data['task_exit_code'] = ecode
                 data.update(update)
-                logger.error("call to '{}' failed, exiting with exit code {}".format(fct.func_name, ecode))
+                logger.error("call to '{}' failed, exiting with exit code {}".format(fct.__name__, ecode))
                 sys.exit(ecode)
             finally:
                 if timing:
@@ -353,43 +348,6 @@ def check_output(config, localname, remotename):
                 return compare(p.stdout, localname)
             except RuntimeError as e:
                 logger.error(e)
-        elif output.startswith("hdfs://"):
-            server, path = re.match("hdfs://([a-zA-Z0-9:.\-]+)/(.*)", output).groups()
-            timeout = '300'  # Just to be safe, have a timeout
-            args = [
-                "timeout",
-                timeout,
-                "hdfs",
-                "dfs",
-                "-fs",
-                'hdfs://' + server,
-                "-stat",
-                '"Size: %b"',
-                os.path.join('/', path, remotename)
-            ]
-            p = run_subprocess(args, capture=True)
-            try:
-                return compare(p.stdout, localname)
-            except RuntimeError as e:
-                logger.error(e)
-        elif output.startswith('srm://') or output.startswith('gsiftp://'):
-            if len(os.environ["LOBSTER_GFAL_COPY"]) > 0:
-                # FIXME gfal is very picky about its environment
-                prg = [os.environ["LOBSTER_GFAL_COPY"].replace('copy', 'stat')]
-                args = prg + [
-                    os.path.join(output, remotename),
-                ]
-                pruned_env = dict(env)
-                for k in ['LD_LIBRARY_PATH', 'PATH']:
-                    pruned_env[k] = ':'.join([x for x in os.environ[k].split(':') if 'CMSSW' not in x])
-                p = run_subprocess(args, env=pruned_env, capture=True)
-                try:
-                    return compare(p.stdout, localname)
-                except RuntimeError as e:
-                    logger.error(e)
-
-            else:
-                logger.info('Skipping gfal-based file check because no gfal executable defined in wrapper.')
 
     # If we get here, we tried all of the other methods and never returned a True, so return false
     return False
@@ -535,35 +493,6 @@ def copy_inputs(data, config, env):
                         break
                 else:
                     logger.info("xrootd access to input file unavailable")
-            elif input.startswith('srm://') or input.startswith('gsiftp://'):
-                logger.info("Trying srm access method")
-                prg = []
-                if len(os.environ["LOBSTER_LCG_CP"]) > 0 and not input.startswith('gsiftp://'):
-                    prg = [os.environ["LOBSTER_LCG_CP"], "-b", "-v", "-D", "srmv2", "--sendreceive-timeout", "600"]
-                elif len(os.environ["LOBSTER_GFAL_COPY"]) > 0:
-                    # FIXME gfal is very picky about its environment
-                    prg = [os.environ["LOBSTER_GFAL_COPY"]]
-
-                args = prg + [
-                    os.path.join(input, file),
-                    os.path.basename(file)
-                ]
-
-                pruned_env = dict(env)
-                for k in ['LD_LIBRARY_PATH', 'PATH']:
-                    pruned_env[k] = ':'.join([x for x in os.environ[k].split(':') if 'CMSSW' not in x])
-
-                p = run_subprocess(args, env=pruned_env)
-                if p.returncode == 0:
-                    logger.info('Successfully copied input with SRM')
-                    filename = 'file:' + os.path.basename(file)
-                    config['mask']['files'].append(filename)
-                    config['file map'][filename] = file
-                    data['transfers']['srm']['stage-in success'] += 1
-                    break
-                else:
-                    logger.error('Unable to copy input with SRM')
-                    data['transfers']['srm']['stage-in failure'] += 1
             elif input.startswith("chirp://"):
                 logger.info("Trying chirp access method")
                 server, path = re.match("chirp://([a-zA-Z0-9:.\-]+)/(.*)", input).groups()
@@ -592,34 +521,6 @@ def copy_inputs(data, config, env):
                 else:
                     logger.error('Unable to copy input with Chirp')
                     data['transfers']['chirp']['stage-in failure'] += 1
-            elif input.startswith("hdfs://"):
-                logger.info("Trying hdfs client access method")
-                server, path = re.match("hdfs://([a-zA-Z0-9:.\-]+)/(.*)", input).groups()
-                server = "hdfs://" + server
-                remotename = os.path.join('/', path, file)
-
-                timeout = '300'  # Just to be safe, have a timeout
-                args = [
-                    "timeout",
-                    timeout,
-                    "hdfs",
-                    "dfs",
-                    "-fs",
-                    server,
-                    "-get",
-                    remotename,
-                    os.path.basename(file)]
-                p = run_subprocess(args, env=env)
-                if p.returncode == 0:
-                    logger.info('Successfully copied input with hdfs client')
-                    filename = 'file:' + os.path.basename(file)
-                    config['mask']['files'].append(filename)
-                    config['file map'][filename] = file
-                    data['transfers']['hdfs']['stage-in success'] += 1
-                    break
-                else:
-                    logger.error('Unable to copy input with hdfs client')
-                    data['transfers']['hdfs']['stage-in failure'] += 1
             else:
                 logger.warning('skipping unhandled stage-in method: {0}'.format(input))
         else:
@@ -628,7 +529,7 @@ def copy_inputs(data, config, env):
         successes[input] += 1
 
         if config.get('accelerate stage-in', 0) > 0 and not fast_track:
-            method, count = max(successes.items(), key=lambda (x, y): y)
+            method, count = max(list(successes.items()), key=lambda x_y: x_y[1])
             if count > config['accelerate stage-in']:
                 logger.info("Bypassing further access checks and using '{0}' for input".format(method))
                 config['input'] = [method]
@@ -683,11 +584,15 @@ def copy_outputs(data, config, env):
                 logger.error("file size detection for {} failed with: {}".format(localname, e))
 
         for output in config['output']:
+            print(output)
             if output.startswith('file://'):
                 rn = os.path.join(output.replace('file://', ''), remotename)
+                print(rn)
+                os.system("ls -l "+os.path.dirname(rn))
                 if os.path.isdir(os.path.dirname(rn)):
                     logger.info("local access detected")
                     logger.info("attempting stage-out with `shutil.copy2('{0}', '{1}')`".format(localname, rn))
+                    print("I am in the loop reza")
                     try:
                         shutil.copy2(localname, rn)
                         logger.info('Checking output file transfer.')
@@ -700,45 +605,6 @@ def copy_outputs(data, config, env):
                     except Exception as e:
                         logger.critical(e)
                         data['transfers']['file']['stageout failure'] += 1
-            elif output.startswith('srm://') or output.startswith('gsiftp://'):
-                protocol = output[:output.find(':')]
-                prg = []
-                if len(os.environ["LOBSTER_LCG_CP"]) > 0 and output.startswith('srm://'):
-                    prg = [os.environ["LOBSTER_LCG_CP"], "-b", "-v", "-D", "srmv2", "--sendreceive-timeout", "600"]
-                elif len(os.environ["LOBSTER_GFAL_COPY"]) > 0:
-                    # FIXME gfal is very picky about its environment
-                    prg = [os.environ["LOBSTER_GFAL_COPY"], "-f"]
-                else:
-                    data['transfers'][protocol]['stageout failure'] += 1
-                    continue
-
-                args = prg + [
-                    "file://" + os.path.join(os.getcwd(), localname),
-                    os.path.join(output, remotename)
-                ]
-
-                pruned_env = dict(env)
-                for k in ['LD_LIBRARY_PATH', 'PATH']:
-                    pruned_env[k] = ':'.join([x for x in os.environ[k].split(':') if 'CMSSW' not in x])
-
-                ldpath = pruned_env.get('LD_LIBRARY_PATH', '')
-                if ldpath != '':
-                    ldpath += ':'
-                ldpath += os.path.join(os.path.dirname(os.path.dirname(prg[0])), 'lib64')
-                pruned_env['LD_LIBRARY_PATH'] = ldpath
-
-                p = run_subprocess(args, env=pruned_env)
-                logger.info('Checking output file transfer.')
-                if p.returncode == 0 and check_output(config, localname, remotename):
-                    logger.info('File transfer successful!')
-                    transferred.append(localname)
-                    match = server_re.match(args[-1])
-                    if match:
-                        target_se.append(match.group(1))
-                    data['transfers'][protocol]['stageout success'] += 1
-                    break
-                else:
-                    data['transfers'][protocol]['failure'] += 1
             elif output.startswith("root://"):
                 args = [
                     "env",
@@ -759,7 +625,6 @@ def copy_outputs(data, config, env):
                     break
                 else:
                     data['transfers']['root']['stageout failure'] += 1
-               
             elif output.startswith("chirp://"):
                 server, path = re.match("chirp://([a-zA-Z0-9:.\-]+)/(.*)", output).groups()
 
@@ -785,35 +650,6 @@ def copy_outputs(data, config, env):
                     break
                 else:
                     data['transfers']['chirp']['stageout failure'] += 1
-
-            elif output.startswith("hdfs://"):
-                server, path = re.match("hdfs://([a-zA-Z0-9:.\-]+)/(.*)", output).groups()
-                server = "hdfs://" + server
-
-                timeout = '300'  # Just to be safe, have a timeout
-                args = [
-                    "timeout",
-                    timeout,
-                    "hdfs",
-                    "dfs",
-                    "-fs",
-                    server,
-                    "-put",
-                    localname,
-                    os.path.join('/', path, remotename)]
-
-                p = run_subprocess(args, env=env)
-                logger.info('Checking output file transfer.')
-                if p.returncode == 0 and check_output(config, localname, remotename):
-                    logger.info('File transfer successful!')
-                    transferred.append(localname)
-                    match = server_re.match(args[-1])
-                    if match:
-                        target_se.append(match.group(1))
-                    data['transfers']['hdfs']['stageout success'] += 1
-                    break
-                else:
-                    data['transfers']['hdfs']['stageout failure'] += 1
             else:
                 logger.warning('skipping unhandled stage-out method: {0}'.format(output))
 
@@ -825,7 +661,7 @@ def copy_outputs(data, config, env):
     data['output_storage_element'] = default_se
 
     if len(target_se) > 0:
-        data['output storager element'] = max(((se, target_se.count(se)) for se in set(target_se)), key=lambda (x, y): y)[0]
+        data['output storager element'] = max(((se, target_se.count(se)) for se in set(target_se)), key=lambda x_y1: x_y1[1])[0]
 
 
 def edit_process_source(pset, config):
@@ -1018,10 +854,13 @@ def run_command(data, config, env):
         cmd.extend([str(arg) for arg in args])
     else:
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-        if isinstance(cmd, basestring):
+        if isinstance(cmd, str):
             cmd = shlex.split(cmd)
         if os.path.isfile(cmd[0]):
             cmd[0] = os.path.join(os.getcwd(), cmd[0])
+
+        if not isinstance(cmd, list):
+            cmd = [cmd]
 
         cmd.extend([str(arg) for arg in args])
         if config.get('append inputs to args', False):
@@ -1035,8 +874,6 @@ def run_command(data, config, env):
     data['exe_exit_code'] = p.returncode
     data['task_exit_code'] = data['exe_exit_code']
 
-    monitor({'ExeEnd': config['executable'], 'NCores': config.get('cores', 1)})
-
     if 'cmsRun' in config['executable']:
         if p.returncode == 0:
             parse_fwk_report(data, config, 'report.xml')
@@ -1044,7 +881,7 @@ def run_command(data, config, env):
         else:
             parse_fwk_report(data, config, 'report.xml', exitcode=p.returncode)
     else:
-        data['files']['info'] = dict((f, [0, []]) for f in config['file map'].values())
+        data['files']['info'] = dict((f, [0, []]) for f in list(config['file map'].values()))
         data['files']['output_info'] = dict((f, {'runs': {-1: [-1]}, 'events': 0, 'adler32': '0'}) for f, rf in config['output files'])
         data['cpu_time'] = usage.ru_stime
 
@@ -1078,7 +915,7 @@ def run_epilogue(data, config, env):
     with open('report.json', 'r') as f:
         update = json.load(f)
         # Update data in memory without changing the reference
-        for k in update.keys():
+        for k in list(update.keys()):
             # List of allowed keys to update: currently only file metadata
             if k not in ('files',):
                 continue
@@ -1094,78 +931,6 @@ def run_epilogue(data, config, env):
         data['transfers'] = transfers
 
 
-def send_initial_dashboard_update(data, config):
-    # Dashboard does not like Unicode, just ASCII encoding
-    syncid = str(config['monitoring']['syncid'])
-
-    try:
-        if os.environ.get("PARROT_ENABLED", "FALSE") == "TRUE":
-            raise ValueError()
-        sync_ce = loadSiteLocalConfig().siteName
-    except Exception:
-        for envvar in ["GLIDEIN_Gatekeeper", "OSG_HOSTNAME", "CONDORCE_COLLECTOR_HOST"]:
-            if envvar in os.environ:
-                sync_ce = os.environ[envvar]
-                break
-        else:
-            host = socket.getfqdn()
-            sync_ce = config['default host']
-            if host.rsplit('.')[-2:] == sync_ce.rsplit('.')[-2:]:
-                sync_ce = config['default ce']
-            else:
-                sync_ce = 'Unknown'
-
-    logger.info("using sync CE {}".format(sync_ce))
-
-    parameters = {
-        'ExeStart': str(config['executable']),
-        'NCores': config.get('cores', 1),
-        'SyncCE': sync_ce,
-        'SyncGridJobId': syncid,
-        'WNHostName': socket.getfqdn()
-    }
-    monitor(parameters)
-
-
-def send_final_dashboard_update(data, config):
-    cputime = data['cpu_time']
-    events_per_run = data['events_per_run']
-    exe_exit_code = data['exe_exit_code']
-    exe_time = data['task_timing']['stage_out_end'] - data['task_timing']['prologue_end']
-    task_exit_code = data['task_exit_code']
-    total_time = data['task_timing']['stage_out_end'] - data['task_timing']['wrapper_start']
-    stageout_exit_code = data['stageout_exit_code']
-    stageout_se = data['output_storage_element']
-
-    logger.debug("Execution time {}".format(total_time))
-    logger.debug("Exiting with code {}".format(task_exit_code))
-    logger.debug("Reporting ExeExitCode {}".format(exe_exit_code))
-    logger.debug("Reporting StageOutSE {}".format(stageout_se))
-    logger.debug("Reporting StageOutExitCode {}".format(stageout_exit_code))
-
-    parameters = {
-        'ExeTime': str(exe_time),
-        'ExeExitCode': str(exe_exit_code),
-        'JobExitCode': str(task_exit_code),
-        'JobExitReason': '',
-        'StageOutSE': stageout_se,
-        'StageOutExitStatus': str(stageout_exit_code),
-        'StageOutExitStatusReason': 'Copy succedeed with srm-lcg utils',
-        'CrabUserCpuTime': str(cputime),
-        'CrabWrapperTime': str(total_time),
-        'WCCPU': str(total_time),
-        'NoEventsPerRun': str(events_per_run),
-        'NbEvPerRun': str(events_per_run),
-        'NEventsProcessed': str(events_per_run)
-    }
-    try:
-        parameters.update({'CrabCpuPercentage': str(float(cputime) / float(total_time))})
-    except Exception:
-        pass
-
-    monitor(parameters)
-
-
 def write_report(data):
     with open('report.json', 'w') as f:
         json.dump(data, f, indent=2)
@@ -1175,14 +940,20 @@ def write_report(data):
 def write_zipfiles(data):
     filename = 'report.xml'
     if os.path.exists(filename):
-        with open(filename) as f:
-            zipf = gzip.open(filename + ".gz", "wb")
-            zipf.writelines(f)
-            zipf.close()
+        with open(filename, 'rb') as f:
+            with gzip.open(filename + ".gz", 'wb') as zipf:
+                zipf.writelines(f)
+
+#def write_zipfiles(data):
+#    filename = 'report.xml'
+#    if os.path.exists(filename):
+#        with open(filename) as f:
+#            zipf = gzip.open(filename + ".gz", "wb")
+#            zipf.writelines(f)
+#            zipf.close()
 
 
 if __name__ == '__main__':
-    monitor = Dash()
     mangler = Mangler()
 
     console = logging.StreamHandler()
@@ -1201,9 +972,6 @@ if __name__ == '__main__':
     with open(configfile) as f:
         config = json.load(f)
 
-    monitor.configure(config)
-
-    atexit.register(send_final_dashboard_update, data, config)
     atexit.register(write_report, data)
     atexit.register(write_zipfiles, data)
 
@@ -1218,8 +986,6 @@ if __name__ == '__main__':
     with mangler.output("json"):
         for l in json.dumps(config, sort_keys=True, indent=2).splitlines():
             logger.debug(l)
-
-    send_initial_dashboard_update(data, config)
 
     run_prologue(data, config, env)
     run_command(data, config, env)

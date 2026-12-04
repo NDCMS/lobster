@@ -2,47 +2,17 @@ Installation
 ============
 
 .. warning::
-   These steps should always be performed in a valid CMSSW environment
-   (after executing `cmsenv`)!  Lobster will need python 2.7 or greater
-   (but not python 3).  CMSSW version `8_0_15` or above are recommended to
+   Lobster will need python 3.10 or greater.  
+   CMSSW version `CMSSW_10_6_26` or above are recommended to
    use.
 
-Prerequisites
--------------
-
-Check you python version after running `cmsenv`::
-
-    $ python -V
-    Python 2.7.11
 
 Dependencies
 ~~~~~~~~~~~~
 
-* CClab tools
-
-  Download the most recent version of the cctools from the `Notre Dame
-  Cooperative Computing Lab`_ and install them by unpacking the tarball and
-  adding the `bin` directory to your path::
-
-    export cctools=lobster-160-679ce223-cvmfs-70dfa0d6
-    wget -O - http://ccl.cse.nd.edu/software/files/${cctools}-x86_64-redhat6.tar.gz
-    export PATH=$PWD/${cctools}-x86_64-redhat6/bin:$PATH
-    export PYTHONPATH=$PWD/${cctools}-x86_64-redhat6/lib/python2.6/site-packages:$PYTHONPATH
-
-  .. note::
-     At Notre Dame, a development version can be accessed via::
-
-      export cctools=lobster-160-679ce223-cvmfs-70dfa0d6
-      export PYTHONPATH=$PYTHONPATH:/afs/crc.nd.edu/group/ccl/software/x86_64/redhat6/cctools/$cctools/lib/python2.6/site-packages
-      export PATH=/afs/crc.nd.edu/group/ccl/software/x86_64/redhat6/cctools/$cctools/bin:$PATH
-
-     For `tcsh` users these lines have to be adapted [#ftools]_.  You might
-     want to add these lines to the shell startup file.
-
 * Setuptools
 
-  Install the python package manager ``pip``, if not already present (may also
-  be installed as ``pip2.7``), with::
+  Install the python package manager ``pip``, with::
 
     wget -O - https://bootstrap.pypa.io/get-pip.py|python - --user
 
@@ -51,51 +21,69 @@ Dependencies
 
     export PATH=$HOME/.local/bin:$PATH
 
-Setup
------
+* Conda
+  
+  Install the conda package manager with::
 
-It is recommended to use lobster in a `virtualenv`, which is used to keep
-all dependencies of lobster within one directory and not interfere with
-other python packages and their dependencies (e.g. CRAB3)::
+    wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh
+    bash Miniconda3-latest-Linux-x86_64.sh
 
-    pip install --user virtualenv
-    virtualenv --system-site-packages ~/.lobster
+  Follow the instructions to install conda.  After installation, you will need to
+  source the conda environment with::
 
-And activate the `virtualenv`.  This step has to be done every time lobster
-is run, to set the right paths for dependencies::
-
-    . ~/.lobster/bin/activate
-
-To exit the `virtualenv`, use::
-
-    deactivate
-
-Installation as package
-~~~~~~~~~~~~~~~~~~~~~~~
-
-Install Lobster with::
-
-    wget -O - https://raw.githubusercontent.com/NDCMS/lobster/master/install_dependencies.sh|sh -
-    pip install https://github.com/NDCMS/lobster/tarball/master
+    source ~/.bashrc
 
 Installation from source
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Lobster can also be installed from a local checkout, which will allow for
+Lobster can be installed from a local git checkout, which will allow for
 easy modification of the source::
 
-    git clone git@github.com:NDCMS/lobster.git
+    git clone https://github.com/NDCMS/lobster.git
     cd lobster
-    ./install_dependencies.sh
-    pip install --upgrade .
+    conda env create -f lobster_env.yaml -n lobster
+    pip install -e .
+
+WMCore is a necessary component of lobster, but not all of it is needed,
+so to start you should clone WMCore and do the following modifications::
+
+    git clone git@github.com:dmwm/WMCore.git --branch 2.3.5
+    cd WMCore
+    sed -i -E '/^(gfal2|htcondor|kkmysqlclient|rucio-clients|Sphinx|coverage|memory-profiler|mox3|nose|nose2|pycodestyle|pylint|pymongo)/d' requirements.txt
+    pip install -r requirements.txt .
+
+Confirm Installation
+~~~~~~~~~~~~~~~~~~~~
+
+Check your python version after running `conda activate lobster`::
+
+    $ python -V
+    Python 3.10.14
+
+
+Setup
+-----
+
+To elimate conflicts with other installed packages, before running lobster do::
+  
+    unset PYTHONPATH
+    unset PERL5LIB
+
+You will need to use lobster in a `virtualenv`, which is used to keep
+all dependencies of lobster within one directory and not interfere with
+other python packages and their dependencies (e.g. CRAB3)::
+
+    conda env create -f lobster_env.yaml -n lobster
+
+And activate the `virtualenv`.  This step has to be done every time lobster
+is run, to set the right paths for dependencies::
+
+    conda activate lobster
+
+To exit the `virtualenv`, use::
+
+    conda deactivate
 
 .. _Notre Dame Cooperative Computing Lab: http://www3.nd.edu/~ccl/software/download.shtml
 
 .. rubric:: Footnotes
-
-.. [#ftools] ``tcsh`` users should use the following to access the
-   `cctools` development version at Notre Dame::
-
-    setenv cctools lobster-160-679ce223-cvmfs-70dfa0d6
-    setenv PYTHONPATH ${PYTHONPATH}:/afs/crc.nd.edu/group/ccl/software/x86_64/redhat6/cctools/$cctools/lib/python2.6/site-packages
-    setenv PATH /afs/crc.nd.edu/group/ccl/software/x86_64/redhat6/cctools/$cctools/bin:${PATH}

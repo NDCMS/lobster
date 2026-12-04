@@ -584,7 +584,6 @@ def copy_outputs(data, config, env):
                 logger.error("file size detection for {} failed with: {}".format(localname, e))
 
         for output in config['output']:
-            print("************************************REZA*********************************")
             print(output)
             if output.startswith('file://'):
                 rn = os.path.join(output.replace('file://', ''), remotename)
